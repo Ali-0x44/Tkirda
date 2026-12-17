@@ -10,8 +10,15 @@ import type {AuthError, Unsubscribe, User as AuthUser} from '@react-native-fireb
 import * as keyStore from '@/Security/keyStore';
 import {generateKeyPair} from '@/Security/RSA';
 
-import {cacheProfile, clearProfile} from './sessionService';
-import {createUserProfile, getUser, normalizePhone} from './userService';
+import {
+  beginSignUp,
+  cacheProfile,
+  clearProfile,
+  clearRecoveryPending,
+  endSignUp,
+  markRecoveryPending,
+} from './sessionService';
+import {PHONE_IN_USE, createUserProfile, getUser, normalizePhone} from './userService';
 
 export type {AuthUser};
 
@@ -27,29 +34,56 @@ export async function signUp(
   phone: string,
   password: string,
 ): Promise<AuthUser> {
-  const {user} = await createUserWithEmailAndPassword(getAuth(), email, password);
-  const keys = await generateKeyPair();
-  await keyStore.saveKeys(user.uid, keys);
-  await createUserProfile(user.uid, {
-    name,
-    email,
-    phone,
-    publicKey: keys.public,
-  });
-  await cacheProfile({uid: user.uid, name, email, phone: normalizePhone(phone)});
-  return user;
+  // Both flags are set before the Firebase account exists:
+  // - signUpInProgress stops the auth layout from navigating while the RSA
+  //   pair and Firestore profile are still being created;
+  // - recoveryPending makes the next destination the QR backup screen.
+  beginSignUp();
+
+  let user: AuthUser | null = null;
+  try {
+    await markRecoveryPending();
+    const credential = await createUserWithEmailAndPassword(getAuth(), email, password);
+    user = credential.user;
+
+    const keys = await generateKeyPair();
+    await keyStore.saveKeys(user.uid, keys);
+    await createUserProfile(user.uid, {
+      name,
+      email,
+      phone,
+      publicKey: keys.public,
+    });
+    await cacheProfile({uid: user.uid, name, email, phone: normalizePhone(phone)});
+    return user;
+  } catch (error) {
+    await clearRecoveryPending().catch(() => {});
+    if (user) {
+      await keyStore.clearKeys(user.uid).catch(() => {});
+      await user.delete().catch(() => {});
+    }
+    throw error;
+  } finally {
+    endSignUp();
+  }
 }
 
 export async function signIn(email: string, password: string): Promise<AuthUser> {
   const {user} = await signInWithEmailAndPassword(getAuth(), email, password);
-  const profile = await getUser(user.uid);
-  if (profile) {
-    await cacheProfile({
-      uid: profile.userId,
-      name: profile.name,
-      email: profile.email,
-      phone: profile.phone,
-    });
+  // Profile caching is an optimization; a Firestore hiccup must not make a
+  // successful Firebase sign-in look like a failure (or retrigger navigation).
+  try {
+    const profile = await getUser(user.uid);
+    if (profile) {
+      await cacheProfile({
+        uid: profile.userId,
+        name: profile.name,
+        email: profile.email,
+        phone: profile.phone,
+      });
+    }
+  } catch (error) {
+    console.warn('Signed in, but could not refresh the cached profile:', error);
   }
   return user;
 }
@@ -68,6 +102,10 @@ export function getCurrentUser(): AuthUser | null {
 }
 
 export function authErrorMessage(error: unknown): string {
+  if (error instanceof Error && error.message === PHONE_IN_USE) {
+    return 'This phone number is already registered to another account.';
+  }
+
   const code = (error as AuthError)?.code ?? '';
   switch (code) {
     case 'auth/email-already-in-use':

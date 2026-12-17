@@ -9,8 +9,7 @@ import COLORS from '@/AUTH/styles/colors';
 import FONTFAMILY from '@/AUTH/styles/fonts';
 
 import {getCurrentUser, logout} from '@/services/authService';
-// NATIVE RINGING (DISABLED — re-enable after upgrading to the Blaze plan):
-//   import {unregisterPush} from '@/services/pushService';
+import {unregisterPush} from '@/services/pushService';
 import type {SessionProfile} from '@/services/sessionService';
 import {cacheProfile, getCachedProfile} from '@/services/sessionService';
 import {getUser} from '@/services/userService';
@@ -48,8 +47,8 @@ export default function ProfileScreen() {
 
   const onLogout = async () => {
     try {
-      // NATIVE RINGING (DISABLED): stop this device from ringing for the
-      // signed-out user's calls — `await unregisterPush();`
+      // Stop this device from receiving the signed-out user's calls/messages.
+      await unregisterPush();
       await logout();
     } catch {
       Alert.alert('Error', 'Unable to log out right now. Please try again.');

@@ -44,14 +44,21 @@ export default function DecryptMessageScreen() {
   const [plaintext, setPlaintext] = useState<string | null>(null);
   const [integrityOk, setIntegrityOk] = useState(false);
   const [working, setWorking] = useState(false);
+  const [loading, setLoading] = useState(true);
 
   useEffect(() => {
     let mounted = true;
     (async () => {
-      const current = getCurrentUser();
-      if (!current) return;
-      const stored = await loadKeys(current.uid);
-      if (mounted) setPrivateKey(stored?.private ?? null);
+      try {
+        const current = getCurrentUser();
+        if (!current) return;
+        const stored = await loadKeys(current.uid);
+        if (mounted) setPrivateKey(stored?.private ?? null);
+      } catch {
+        if (mounted) setPrivateKey(null);
+      } finally {
+        if (mounted) setLoading(false);
+      }
     })();
     return () => {
       mounted = false;
@@ -93,7 +100,7 @@ export default function DecryptMessageScreen() {
     }
   };
 
-  if (privateKey === null || working) {
+  if (loading || working) {
     return (
       <View style={styles.loaderBox}>
         <Loader shown />
@@ -111,6 +118,13 @@ export default function DecryptMessageScreen() {
         <Text style={styles.meta}>
           From {params.senderName} · {params.createdAt}
         </Text>
+        {privateKey === null ? (
+          <TextBox
+            heading="Private key missing"
+            text="Restore your private key from the QR code you saved, then reopen this message."
+            icon="alert-circle-outline"
+          />
+        ) : null}
         <TextBox heading="Encrypted Message" text={params.encrypted} />
         <TextBox heading="Wrapped AES Key" text={params.aesKey} />
 

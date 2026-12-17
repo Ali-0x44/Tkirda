@@ -19,8 +19,7 @@ import FONTFAMILY from '@/AUTH/styles/fonts';
 import {clearKeys, loadKeys} from '@/Security/keyStore';
 import type {RSAPair} from '@/Security/RSA';
 import {getCurrentUser, logout} from '@/services/authService';
-// NATIVE RINGING (DISABLED — re-enable after upgrading to the Blaze plan):
-//   import {unregisterPush} from '@/services/pushService';
+import {unregisterPush} from '@/services/pushService';
 import {clearProfile} from '@/services/sessionService';
 
 function mask(key: string): string {
@@ -64,15 +63,22 @@ export default function SecurityKeysScreen() {
   const [keys, setKeys] = useState<RSAPair | null>(null);
   const [reveal, setReveal] = useState(false);
   const [removing, setRemoving] = useState(false);
+  const [loading, setLoading] = useState(true);
 
   useEffect(() => {
     let mounted = true;
     (async () => {
-      const current = getCurrentUser();
-      if (!current) return;
-      setUid(current.uid);
-      const stored = await loadKeys(current.uid);
-      if (mounted) setKeys(stored);
+      try {
+        const current = getCurrentUser();
+        if (!current) return;
+        setUid(current.uid);
+        const stored = await loadKeys(current.uid);
+        if (mounted) setKeys(stored);
+      } catch {
+        if (mounted) setKeys(null);
+      } finally {
+        if (mounted) setLoading(false);
+      }
     })();
     return () => {
       mounted = false;
@@ -93,7 +99,7 @@ export default function SecurityKeysScreen() {
           onPress: async () => {
             setRemoving(true);
             try {
-              // NATIVE RINGING (DISABLED): `await unregisterPush();`
+              await unregisterPush();
               await clearKeys(uid);
               await clearProfile();
               await logout();
@@ -107,7 +113,7 @@ export default function SecurityKeysScreen() {
     );
   };
 
-  if (uid === null || removing) {
+  if (loading || removing) {
     return (
       <View style={styles.loaderBox}>
         <Loader shown />
@@ -129,6 +135,24 @@ export default function SecurityKeysScreen() {
           reveal={reveal}
           onToggle={() => setReveal(!reveal)}
         />
+
+        <View style={styles.actionRow}>
+          <TouchableOpacity
+            style={styles.action}
+            onPress={() => router.push('/recovery-key')}
+            accessibilityLabel="Save private key as a QR code">
+            <Ionicons name="qr-code-outline" size={20} color={COLORS.brand.teal} />
+            <Text style={styles.actionText}>Save as QR Code</Text>
+          </TouchableOpacity>
+          <TouchableOpacity
+            style={styles.action}
+            onPress={() => router.push('/restore-key')}
+            accessibilityLabel="Restore private key from a QR code">
+            <Ionicons name="scan-outline" size={20} color={COLORS.brand.teal} />
+            <Text style={styles.actionText}>Restore from QR</Text>
+          </TouchableOpacity>
+        </View>
+
         <TextBox
           heading="How this works"
           text={
@@ -193,6 +217,29 @@ const styles = StyleSheet.create({
     color: COLORS.brand.ink,
     flexWrap: 'wrap',
     lineHeight: 20,
+  },
+  actionRow: {
+    flexDirection: 'row',
+    gap: 10,
+    marginBottom: 14,
+  },
+  action: {
+    flex: 1,
+    minHeight: 52,
+    borderRadius: 14,
+    backgroundColor: COLORS.secondary.white,
+    borderWidth: 1,
+    borderColor: COLORS.brand.inputBack,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    paddingHorizontal: 10,
+  },
+  actionText: {
+    ...FONTFAMILY.MONTSERRAT.sb.pt12,
+    color: COLORS.brand.teal,
+    flexShrink: 1,
   },
   danger: {
     marginTop: 10,

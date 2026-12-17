@@ -1,4 +1,4 @@
-import {useState} from 'react';
+import {useRef, useState} from 'react';
 
 import {
   Alert,
@@ -38,6 +38,7 @@ export default function SignUpScreen() {
   const [password, setPassword] = useState('');
   const [confirm, setConfirm] = useState('');
   const [busy, setBusy] = useState(false);
+  const busyRef = useRef(false);
 
   const submitForm = () => {
     if (
@@ -69,12 +70,16 @@ export default function SignUpScreen() {
   };
 
   const signUpUser = async () => {
+    if (busyRef.current) return;
+    busyRef.current = true;
+    setBusy(true);
     try {
-      setBusy(true);
       await signUp(name, email, phone, password);
     } catch (error) {
+      console.error('Sign up failed:', error);
       Alert.alert('Error', authErrorMessage(error));
     } finally {
+      busyRef.current = false;
       setBusy(false);
     }
   };
@@ -97,7 +102,13 @@ export default function SignUpScreen() {
             <LabelledInput label="Phone" data={phone} onChange={setPhone} />
             <LabelledInput label="Password" data={password} onChange={setPassword} />
             <LabelledInput label="Confirm Password" data={confirm} onChange={setConfirm} />
-            <BtnSimple text="Sign Up" back={b.green} color={s.white} onClick={submitForm} />
+            <BtnSimple
+              text="Sign Up"
+              back={b.green}
+              color={s.white}
+              onClick={submitForm}
+              isDisabled={busy}
+            />
             <View style={[FLEX.row, styles.footer]}>
               <Text style={styles.footerText}>Already have an account?</Text>
               <TouchableOpacity onPress={() => router.push('/sign-in')}>

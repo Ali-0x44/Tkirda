@@ -6,7 +6,6 @@ import {
   Alert,
   FlatList,
   KeyboardAvoidingView,
-  PermissionsAndroid,
   Platform,
   StyleSheet,
   Text,
@@ -23,7 +22,12 @@ import VoiceSendPreview from '@/CHAT/components/VoiceSendPreview';
 
 import type { Timestamp } from '@/models';
 import { callManager } from '@/P2P/callManager';
-import { publishCallOffer } from '@/P2P/callSignaling';
+import {
+  clearCallOffer,
+  publishCallOffer,
+  subscribeCallAnswer,
+  subscribeCallEnded,
+} from '@/P2P/callSignaling';
 import {
   cancelMedia,
   configureMediaService,
@@ -41,6 +45,7 @@ import {
   type VoiceMemo,
 } from '@/services/audioService';
 import { getCurrentUser } from '@/services/authService';
+import { sendCallNotification } from '@/services/callNotifyService';
 import { callService } from '@/services/callService';
 import { performEndCall } from '@/services/callKeepService';
 // NATIVE RINGING (DISABLED — re-enable after upgrading to the Blaze plan):
@@ -67,6 +72,8 @@ import {
   listPeerMedia,
   type MediaMessage,
 } from '@/services/mediaStore';
+import {sendMessageNotification} from '@/services/messageNotifyService';
+import {prepareCallAudio} from '@/services/ringtoneService';
 
 function toDate(ts: Timestamp | null | undefined): Date {
   if (ts instanceof Date) return ts;
@@ -98,15 +105,28 @@ export default function MessageScreen() {
   const [selected, setSelected] = useState<ReadonlySet<string>>(new Set());
   const decrypted = useRef<Map<string, string>>(new Map());
   const marked = useRef<Set<string>>(new Set());
+  const answerUnsubRef = useRef<(() => void) | null>(null);
+  const callEndUnsubRef = useRef<(() => void) | null>(null);
+
+  useEffect(() => {
+    return () => {
+      answerUnsubRef.current?.();
+      callEndUnsubRef.current?.();
+    };
+  }, []);
 
   useEffect(() => {
     let mounted = true;
     (async () => {
-      const current = getCurrentUser();
-      if (!current) return;
-      setMyUid(current.uid);
-      const stored = await loadKeys(current.uid);
-      if (mounted) setKeys(stored);
+      try {
+        const current = getCurrentUser();
+        if (!current) return;
+        setMyUid(current.uid);
+        const stored = await loadKeys(current.uid);
+        if (mounted) setKeys(stored);
+      } catch {
+        if (mounted) setKeys(null);
+      }
     })();
     return () => {
       mounted = false;
@@ -211,6 +231,7 @@ export default function MessageScreen() {
 
   const onSend = async (text: string) => {
     if (!myUid || !keys || !contactId || !contactPublicKey) return;
+    const messageId = randomUUID();
     try {
       await sendTextMessage({
         fromUid: myUid,
@@ -218,7 +239,11 @@ export default function MessageScreen() {
         toUid: contactId,
         toPublicKey: contactPublicKey,
         text,
-        msgId: randomUUID(),
+        msgId: messageId,
+      });
+      // Fire-and-forget: a notification failure must never fail the message.
+      void sendMessageNotification({toUid: contactId, messageId}).catch(err => {
+        console.warn('Message notification failed:', err);
       });
     } catch {
       Alert.alert('Error', 'Failed to send the message.');
@@ -351,36 +376,29 @@ export default function MessageScreen() {
   const onStartCall = async (mediaType: 'audio' | 'video') => {
     if (!myUid || !contactId || !contactName) return;
 
+    if (callService.getCurrentCall()) {
+      Alert.alert('Call in progress', 'Finish the current call before starting another.');
+      return;
+    }
+
     // Ask for the mic (and camera for video calls) here, up front. Doing it
     // via the Android permission API is safe; letting webrtc's native
     // getUserMedia ask itself crashes the app when denied.
-    if (Platform.OS === 'android') {
-      const perms = [
-        PermissionsAndroid.PERMISSIONS.RECORD_AUDIO,
-        ...(mediaType === 'video' ? [PermissionsAndroid.PERMISSIONS.CAMERA] : []),
-      ];
-      try {
-        const results = await PermissionsAndroid.requestMultiple(perms);
-        const allGranted = perms.every(
-          p => results[p] === PermissionsAndroid.RESULTS.GRANTED,
-        );
-        if (!allGranted) {
-          Alert.alert(
-            'Permission needed',
-            'Allow the microphone to start a call.',
-          );
-          return;
-        }
-      } catch {
-        Alert.alert('Permission needed', 'Allow the microphone to start a call.');
-        return;
-      }
+    const granted = await callManager.ensureCallPermissions(mediaType);
+    if (!granted) {
+      Alert.alert('Permission needed', 'Allow the microphone to start a call.');
+      return;
     }
 
+    await prepareCallAudio();
+
+    // Drop any watchers left over from a previous call in this chat.
+    answerUnsubRef.current?.();
+    callEndUnsubRef.current?.();
+    answerUnsubRef.current = null;
+    callEndUnsubRef.current = null;
+
     const call = callService.createCall(contactId, mediaType);
-    // NATIVE RINGING (DISABLED): surface the outgoing call in the native
-    // telecom UI. Depends on the Cloud Function relay → Blaze plan.
-    // void reportOutgoingCall(call.id, contactName, mediaType === 'video').catch(() => {});
 
     // Open the call screen first, then set up WebRTC/signaling in the
     // background. The old flow (navigate only after the peer connection,
@@ -392,26 +410,82 @@ export default function MessageScreen() {
     });
 
     let answered = false;
+    let cancelled = false;
+    const isCurrent = () => callService.getCurrentCall()?.id === call.id;
 
     void (async () => {
       try {
         await callManager.createPeerConnection(call.id, mediaType);
+        if (!isCurrent()) {
+          cancelled = true;
+          await callManager.closeConnection(call.id).catch(() => {});
+          return;
+        }
+
         const offerSDP = await callManager.createOffer(call.id);
+        if (!isCurrent()) {
+          cancelled = true;
+          await callManager.closeConnection(call.id).catch(() => {});
+          return;
+        }
+
         await callManager.waitForIceGathering(call.id);
+        if (!isCurrent()) {
+          cancelled = true;
+          await callManager.closeConnection(call.id).catch(() => {});
+          return;
+        }
+
         const candidates = callManager.getLocalCandidates(call.id);
         await publishCallOffer(contactId, call.id, offerSDP, mediaType, candidates);
 
-        const { subscribeCallAnswer } = await import('@/P2P/callSignaling');
-        subscribeCallAnswer(call.id, async (answerSDP, answerCandidates) => {
-          answered = true;
-          try {
-            await callManager.setRemoteWithCandidates(call.id, answerSDP, 'answer', answerCandidates);
-          } catch (err) {
-            console.error('Failed to set remote description:', err);
+        // The user may have hung up while the offer was being written; remove
+        // it again instead of ringing the receiver after cancellation.
+        if (!isCurrent()) {
+          cancelled = true;
+          await clearCallOffer(call.id).catch(() => {});
+          await callManager.closeConnection(call.id).catch(() => {});
+          return;
+        }
+
+        // Wake the receiver even if its app is backgrounded/killed. The
+        // serverless endpoint sends a data-only FCM that starts native ringing.
+        void sendCallNotification(call.id).catch(err => {
+          console.warn('Call push notification failed:', err);
+        });
+
+        answerUnsubRef.current = subscribeCallAnswer(
+          call.id,
+          async (answerSDP, answerCandidates, answeredAt) => {
+            if (cancelled || !isCurrent()) return;
+            try {
+              await callManager.setRemoteWithCandidates(
+                call.id,
+                answerSDP,
+                'answer',
+                answerCandidates,
+              );
+              // Use the receiver's timestamp so both timers agree.
+              callService.startCallAt(answeredAt);
+              answered = true;
+            } catch (err) {
+              console.error('Failed to set remote description:', err);
+            }
+          },
+        );
+
+        // Clean the answer watcher when either side ends the call. Also clear
+        // local call state in case the call screen is not mounted yet.
+        callEndUnsubRef.current = subscribeCallEnded(call.id, () => {
+          answerUnsubRef.current?.();
+          answerUnsubRef.current = null;
+          if (callService.getCurrentCall()?.id === call.id) {
+            callService.endCall();
           }
         });
       } catch (err) {
         console.error('Start call setup error:', err);
+        cancelled = true;
         await performEndCall(call.id).catch(() => {});
         Alert.alert('Error', 'Failed to start call');
       }
@@ -420,8 +494,8 @@ export default function MessageScreen() {
     // Don't leave the call screen up as a frozen shell if the other side
     // never answers — tear down and let the screen pop back to the chat.
     setTimeout(() => {
-      if (answered) return;
-      if (callService.getCurrentCall()?.id !== call.id) return;
+      if (cancelled || answered) return;
+      if (!isCurrent()) return;
       void performEndCall(call.id).catch(() => {});
       Alert.alert('No answer', 'The other user did not answer the call.');
     }, 45_000);

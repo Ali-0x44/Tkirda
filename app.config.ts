@@ -28,7 +28,7 @@ export default ({config}: ConfigContext): ExpoConfig => ({
   ios: {
     icon: './assets/images/icon.png',
     infoPlist: {
-      UIBackgroundModes: ['audio'],
+      UIBackgroundModes: ['audio', 'remote-notification'],
     },
   },
   android: {
@@ -42,6 +42,9 @@ export default ({config}: ConfigContext): ExpoConfig => ({
       'android.permission.BLUETOOTH',
       'android.permission.BLUETOOTH_CONNECT',
       'android.permission.BLUETOOTH_ADMIN',
+      'android.permission.CAMERA',
+      'android.permission.POST_NOTIFICATIONS',
+      'android.permission.VIBRATE',
     ],
     adaptiveIcon: {
       backgroundColor: '#E6F4FE',
@@ -57,11 +60,30 @@ export default ({config}: ConfigContext): ExpoConfig => ({
   },
   plugins: [
     'expo-router',
+    'expo-asset',
     [
       'expo-splash-screen',
       {
-        image: './splash.png',
-        resizeMode: 'cover',
+        // Android 12+ always renders the native splash as a centred icon on a
+        // solid background. Use the transparent bubble logo there so it blends
+        // into the gradient colour instead of shrinking the whole splash image.
+        image: './assets/images/icon.png',
+        imageWidth: 200,
+        resizeMode: 'contain',
+        backgroundColor: '#0F4AEB',
+        android: {
+          image: './assets/images/icon.png',
+          imageWidth: 200,
+          resizeMode: 'contain',
+          backgroundColor: '#0F4AEB',
+        },
+        // iOS still supports a true full-screen legacy splash image.
+        ios: {
+          image: './splash.png',
+          resizeMode: 'cover',
+          backgroundColor: '#0F4AEB',
+          enableFullScreenImage_legacy: true,
+        },
       },
     ],
     [
@@ -84,22 +106,37 @@ export default ({config}: ConfigContext): ExpoConfig => ({
     [
       '@config-plugins/react-native-webrtc',
       {
-        cameraPermission: 'Tkirda does not use the camera.',
+        cameraPermission: 'Allow Tkirda to access your camera for video calls.',
         microphonePermission:
           'Allow Tkirda to access your microphone for voice calls.',
       },
     ],
-    // NATIVE RINGING (DISABLED — re-enable after upgrading to the Blaze plan):
-    // '@config-plugins/react-native-callkeep',
+    '@config-plugins/react-native-callkeep',
     'expo-sqlite',
     [
       'expo-image-picker',
       {
         photosPermission: 'Allow Tkirda to access your photos to send images.',
-        cameraPermission: 'Tkirda does not use the camera.',
+        cameraPermission: 'Allow Tkirda to use the camera to take photos.',
       },
     ],
     'expo-sharing',
+    [
+      'expo-camera',
+      {
+        cameraPermission:
+          'Allow Tkirda to use the camera to scan your private-key recovery QR code.',
+        barcodeScannerEnabled: true,
+      },
+    ],
+    [
+      'expo-media-library',
+      {
+        savePhotosPermission:
+          'Allow Tkirda to save your private-key recovery QR code to your photos.',
+        granularPermissions: ['photo'],
+      },
+    ],
   ],
   experiments: {
     typedRoutes: true,

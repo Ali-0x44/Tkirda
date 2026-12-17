@@ -15,14 +15,18 @@ import { getUser } from '@/services/userService';
  *    the always-on Firestore `subscribeIncomingCalls` flow keeps working when
  *    the app is open — the app never crashes because of this layer.
  *
- * NOTE: importing `react-native-callkeep` at module scope THROWS on the new
- * architecture while its config plugin is commented out (the native
- * TurboModule is not compiled into the APK). Load it lazily and treat a
- * missing module as "native ringing unavailable" — the in-app call flow is
- * the source of truth either way.
+ * `react-native-callkeep` is patched by `patches/react-native-callkeep+4.3.16`
+ * so New Architecture interop sees only one JS method for the overloaded
+ * `displayIncomingCall` / `startCall` methods. The config plugin is enabled in
+ * `app.config.ts`, so the native phone account and connection service exist.
+ *
+ * Set NATIVE_RINGING_ENABLED to false to fall back to the in-app flow only.
  */
+const NATIVE_RINGING_ENABLED = true;
+
 let rnCallKeep: any;
 function callkeep(): any {
+  if (!NATIVE_RINGING_ENABLED) return null;
   if (rnCallKeep === undefined) {
     try {
       // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -114,9 +118,11 @@ export async function initCallKeep(): Promise<void> {
         return;
       }
       const configured = await RNCallKeep.setup(CALLKEEP_OPTIONS as never);
-      if (!configured) {
-        console.warn('CallKeep setup returned false (in-app flow remains available)');
-      }
+      // CallKeep returns false when the phone account is already configured
+      // and no system settings screen needs to be opened. It is not a failure.
+      console.log(
+        `CallKeep configured (account setup needed: ${configured})`,
+      );
       registerNativeListeners();
     } catch (err) {
       console.warn('CallKeep setup failed (in-app flow remains available):', err);
@@ -174,14 +180,28 @@ async function handleEndAction(callUUID: string): Promise<void> {
  * iOS). Called from the FCM background/foreground handler. No-ops safely if
  * the phone account is unavailable.
  */
-export function presentIncomingCall(callId: string, callerName: string, hasVideo: boolean): void {
+export async function presentIncomingCall(
+  callId: string,
+  callerName: string,
+  hasVideo: boolean,
+): Promise<void> {
+  // A killed app's FCM background handler runs in a fresh headless JS context;
+  // make sure CallKeep is configured before showing the native call UI.
+  await initCallKeep();
+
+  const RNCallKeep = callkeep();
+  if (!RNCallKeep) {
+    console.warn('Native ringing unavailable: CallKeep module not loaded');
+    return;
+  }
+
   const now = Date.now();
   for (const [id, ts] of nativePresented) {
     if (now - ts > 10 * 60_000) nativePresented.delete(id);
   }
   nativePresented.set(callId, now);
   try {
-    callkeep()?.displayIncomingCall(
+    RNCallKeep.displayIncomingCall(
       callId,
       callerName,
       callerName,
@@ -234,10 +254,22 @@ export async function performAnswer(
   }
 
   callService.answerCall();
+  const answeredAt = Date.now();
   const answerSDP = await callManager.createAnswer(callId);
   await callManager.waitForIceGathering(callId);
+
+  // The caller may have hung up while we were gathering ICE. Don't publish a
+  // fresh answer for a call that no longer exists.
+  if (callService.getCurrentCall()?.id !== callId) {
+    await callManager.closeConnection(callId).catch(() => {});
+    return null;
+  }
+
   const candidates = callManager.getLocalCandidates(callId);
-  await publishCallAnswer(callId, answerSDP, candidates);
+  await publishCallAnswer(callId, answerSDP, candidates, answeredAt);
+  // Start the timer immediately on the receiver; the caller reads the same
+  // answeredAt from the answer document.
+  callService.startCallAt(answeredAt);
   return info;
 }
 
@@ -250,7 +282,11 @@ export async function performEndCall(callId: string): Promise<void> {
   if (!callId || endedGuard.has(callId)) return;
   endedGuard.add(callId);
   try {
-    callService.endCall();
+    // Only clear local state when this is the active call. A late teardown
+    // for an old call must not hang up a newer call.
+    if (callService.getCurrentCall()?.id === callId) {
+      callService.endCall();
+    }
   } catch {}
   try {
     await callManager.closeConnection(callId);
@@ -298,7 +334,9 @@ export async function navigateToActiveCall(
 ): Promise<void> {
   for (let i = 0; i < 20; i++) {
     try {
-      router.push({
+      // Replace the incoming-call screen so it is not left underneath the
+      // active call screen (which would reveal a blank screen when hanging up).
+      router.replace({
         pathname: '/call/[id]',
         params: {id: info.id, name: info.name, callId: info.callId},
       });

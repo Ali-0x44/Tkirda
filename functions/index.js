@@ -106,3 +106,130 @@ exports.relayCallOffer = onDocumentCreated(
     logger.info(`Relayed incoming call ${callId} to ${relayed} targets`);
   }
 );
+/**
+ * Fired when a new chat message is written.
+ *
+ * `sendTextMessage` mirrors the same message into both `sender_receiver` and
+ * `receiver_sender`. Only the receiver's copy sends a push, so each message
+ * produces exactly one notification. The message body is end-to-end encrypted,
+ * so the notification intentionally contains no plaintext content.
+ */
+exports.notifyNewChatMessage = onDocumentCreated(
+  {document: 'chats/{thread}/messages/{messageId}', region: 'europe-west1'},
+  async (event) => {
+    const snap = event.data;
+    if (!snap) return;
+
+    const message = snap.data() || {};
+    const senderId = message.user && message.user._id;
+    if (!senderId) return;
+
+    const thread = String(event.params.thread);
+    const [threadOwner, threadPeer] = thread.split('_');
+
+    // Sender's own copy (`sender_receiver`): skip it.
+    if (threadOwner === senderId) return;
+
+    // Receiver's copy (`receiver_sender`).
+    const receiverId = threadOwner;
+    if (!receiverId || receiverId === senderId) return;
+    if (threadPeer !== senderId) {
+      logger.warn(
+        `Skipping message ${event.params.messageId}: unexpected thread ${thread}`
+      );
+      return;
+    }
+
+    const [sender, receiver] = await Promise.all([
+      lookupUserByUid(senderId).catch(() => null),
+      lookupUserByUid(receiverId).catch(() => null),
+    ]);
+    if (!receiver) {
+      logger.info(`No receiver profile for ${receiverId}`);
+      return;
+    }
+
+    const tokens = (receiver.pushTokens || []).filter(
+      (entry) => entry && typeof entry.token === 'string' && entry.token.length > 0
+    );
+    const uniqueTokens = [...new Set(tokens.map((entry) => entry.token))];
+    if (uniqueTokens.length === 0) {
+      logger.info(`No push targets for message ${event.params.messageId}`);
+      return;
+    }
+
+    const senderName = String(
+      (sender && (sender.name || sender.displayName)) || 'Tkirda user'
+    );
+    const senderPublicKey = String((sender && sender.publicKey) || '');
+
+    const payload = {
+      notification: {
+        title: senderName,
+        body: 'New encrypted message',
+      },
+      data: {
+        type: 'message',
+        threadId: thread,
+        messageId: String(event.params.messageId),
+        senderId: String(senderId),
+        senderName,
+        senderPublicKey,
+      },
+      android: {
+        priority: 'high',
+        notification: {
+          sound: 'default',
+          tag: thread,
+        },
+      },
+      apns: {
+        headers: {'apns-priority': '10', 'apns-push-type': 'alert'},
+        payload: {aps: {sound: 'default', badge: 1}},
+      },
+    };
+
+    const results = await Promise.allSettled(
+      uniqueTokens.map((deviceToken) =>
+        admin.messaging().send({...payload, token: deviceToken})
+      )
+    );
+
+    let delivered = 0;
+    const invalidTokens = [];
+    results.forEach((result, index) => {
+      if (result.status === 'fulfilled') {
+        delivered += 1;
+        return;
+      }
+      const code = result.reason && result.reason.code;
+      logger.warn(
+        `FCM message send to ${uniqueTokens[index]} failed: ${code || result.reason}`
+      );
+      if (
+        code === 'messaging/registration-token-not-registered' ||
+        code === 'messaging/invalid-registration-token'
+      ) {
+        invalidTokens.push(uniqueTokens[index]);
+      }
+    });
+
+    if (invalidTokens.length > 0) {
+      const nextTokens = (receiver.pushTokens || []).filter(
+        (entry) => entry && !invalidTokens.includes(entry.token)
+      );
+      await db
+        .doc(`users/${receiverId}`)
+        .update({pushTokens: nextTokens})
+        .catch((err) => {
+          logger.warn(
+            `Could not clean stale FCM tokens for ${receiverId}: ${err.message}`
+          );
+        });
+    }
+
+    logger.info(
+      `Delivered message ${event.params.messageId} to ${delivered} target(s)`
+    );
+  }
+);

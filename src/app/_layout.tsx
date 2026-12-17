@@ -7,16 +7,7 @@ import COLORS from '@/AUTH/styles/colors';
 
 import {configureFirestore} from '@/services/firestore';
 
-// NATIVE RINGING (DISABLED — re-enable after upgrading to the Blaze plan):
-// Cloud Functions requires Blaze, so the FCM relay is not deployed yet.
-//   import {initCallKeep} from '@/services/callKeepService';
-//   import {attachBackgroundMessageHandler} from '@/services/pushService';
-
 SplashScreen.preventAutoHideAsync();
-
-// Must be registered at module scope so data-only FCM pushes wake the headless
-// JS context even when the app is killed (native ringing for calls).
-// attachBackgroundMessageHandler();
 
 // In release builds React Native kills the whole app on any uncaught JS error
 // (the dialog/permission flows can throw there). Trap errors at the JS root so

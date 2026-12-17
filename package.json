@@ -1,6 +1,6 @@
 {
   "name": "tkirda",
-  "main": "expo-router/entry",
+  "main": "index.js",
   "version": "1.0.0",
   "dependencies": {
     "@config-plugins/react-native-callkeep": "^14.0.2",
@@ -14,7 +14,9 @@
     "@types/crypto-js": "^4.2.2",
     "crypto-js": "^4.2.0",
     "expo": "~57.0.24",
+    "expo-asset": "~57.0.20",
     "expo-audio": "~57.0.5",
+    "expo-camera": "~57.0.6",
     "expo-constants": "~57.0.19",
     "expo-crypto": "~57.0.3",
     "expo-dev-client": "~57.0.19",
@@ -24,6 +26,7 @@
     "expo-image": "~57.0.5",
     "expo-image-picker": "~57.0.19",
     "expo-linking": "~57.0.10",
+    "expo-media-library": "~57.0.5",
     "expo-router": "~57.0.22",
     "expo-secure-store": "~57.0.4",
     "expo-sharing": "~57.0.21",
@@ -36,11 +39,14 @@
     "react-native-callkeep": "^4.3.16",
     "react-native-gesture-handler": "~2.32.0",
     "react-native-nitro-modules": "^0.37.1",
+    "react-native-qrcode-svg": "^6.3.46",
     "react-native-quick-crypto": "^1.1.7",
     "react-native-reanimated": "4.5.1",
     "react-native-rsa-native": "^2.0.5",
     "react-native-safe-area-context": "~5.7.0",
     "react-native-screens": "~4.26.0",
+    "react-native-svg": "15.15.4",
+    "react-native-view-shot": "5.1.0",
     "react-native-web": "~0.21.0",
     "react-native-webrtc": "^124.0.8",
     "react-native-worklets": "0.10.1"
@@ -56,6 +62,7 @@
     "eslint-config-expo": "^57.0.2",
     "jest": "~29.7.0",
     "jest-expo": "~57.0.5",
+    "patch-package": "^8.0.1",
     "prettier": "^3.9.8",
     "react-test-renderer": "^19.2.3",
     "typescript": "~6.0.3"
@@ -68,7 +75,8 @@
     "lint": "expo lint",
     "typecheck": "tsc --noEmit",
     "test": "jest",
-    "test:watch": "jest --watch"
+    "test:watch": "jest --watch",
+    "postinstall": "patch-package"
   },
   "private": true
 }

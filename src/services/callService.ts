@@ -87,9 +87,20 @@ class CallService {
   }
 
   startCall(): Call | null {
+    return this.startCallAt(Date.now());
+  }
+
+  /**
+   * Mark the call active using the timestamp carried by the answer document so
+   * both devices show the same duration even if their connection-state events
+   * arrive at different times (or one of them is missed).
+   */
+  startCallAt(timestamp: number): Call | null {
     if (!this.activeCall) return null;
     this.activeCall.state = 'active';
-    this.activeCall.startedAt = Date.now();
+    if (!this.activeCall.startedAt) {
+      this.activeCall.startedAt = timestamp;
+    }
     this.notifyListeners();
     return this.activeCall;
   }

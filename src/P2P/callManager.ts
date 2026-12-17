@@ -6,6 +6,7 @@ import {
   mediaDevices,
 } from 'react-native-webrtc';
 import type { MediaType } from '../services/callService';
+import { hasTurnServer, rtcIceServers } from './config';
 
 export interface IceCandidateData {
   candidate: string;
@@ -30,14 +31,27 @@ class CallManager {
     const existing = this.peerConnections.get(callId);
     if (existing) return existing;
 
+    // Honour the EXPO_PUBLIC_TURN_* config instead of hard-coded STUN-only
+    // servers. TURN is required for calls across many mobile networks.
+    const iceServers = rtcIceServers();
+    if (!hasTurnServer()) {
+      console.warn(
+        '[call] No TURN server configured. Calls between different mobile networks will usually fail.',
+      );
+    }
+    if (__DEV__) {
+      console.log(
+        '[call] ICE servers:',
+        iceServers.map(server => server.urls),
+      );
+    }
+
     const config = {
-      iceServers: [
-        {urls: ['stun:stun.l.google.com:19302', 'stun:stun1.l.google.com:19302', 'stun:stun2.l.google.com:19302']},
-        {urls: ['stun:stun3.l.google.com:19302', 'stun:stun4.l.google.com:19302']},
-      ],
+      iceServers,
+      bundlePolicy: 'max-bundle' as const,
     };
 
-    const pc = new RTCPeerConnection(config);
+    const pc = new RTCPeerConnection(config as any);
     let localStream: any = null;
 
     try {
@@ -87,6 +101,10 @@ class CallManager {
           sdpMid: event.candidate.sdpMid,
           sdpMLineIndex: event.candidate.sdpMLineIndex,
         });
+        if (__DEV__) {
+          const type = /typ\s+(\w+)/.exec(event.candidate.candidate)?.[1] ?? 'unknown';
+          console.log(`[call] local ICE candidate: ${type}`);
+        }
       }
     };
 
@@ -167,7 +185,9 @@ class CallManager {
     }
   }
 
-  async waitForIceGathering(callId: string, timeoutMs = 8000): Promise<void> {
+  // TURN allocation can take longer than STUN; 15s avoids publishing an offer
+  // or answer without relay candidates on slower mobile networks.
+  async waitForIceGathering(callId: string, timeoutMs = 15000): Promise<void> {
     const connection = this.peerConnections.get(callId);
     if (!connection) return;
     const pc = connection.pc;
@@ -269,6 +289,27 @@ class CallManager {
 
   private notifyStreamListeners(callId: string, stream: any): void {
     this.streamListeners.forEach(listener => listener(callId, stream));
+  }
+
+  /**
+   * Ask for mic (and camera for video calls) before touching getUserMedia.
+   * react-native-webrtc's native permission prompt can kill the process when
+   * denied, so callers request permissions explicitly first.
+   */
+  async ensureCallPermissions(mediaType: MediaType): Promise<boolean> {
+    if (Platform.OS !== 'android') return true;
+    const permissions = [
+      PermissionsAndroid.PERMISSIONS.RECORD_AUDIO,
+      ...(mediaType !== 'audio' ? [PermissionsAndroid.PERMISSIONS.CAMERA] : []),
+    ];
+    try {
+      const results = await PermissionsAndroid.requestMultiple(permissions);
+      return permissions.every(
+        permission => results[permission] === PermissionsAndroid.RESULTS.GRANTED,
+      );
+    } catch {
+      return false;
+    }
   }
 
   private async hasLocalMediaPermission(mediaType: MediaType): Promise<boolean> {

@@ -45,10 +45,22 @@ service cloud.firestore {
       allow read, write: if false;
     }
     match /callOffers/{callId} {
-      allow read, create, update, delete: if signedIn();
+      allow read: if signedIn()
+                   && (resource.data.receiverId == request.auth.uid
+                      || resource.data.initiatorId == request.auth.uid);
+      allow create: if signedIn()
+                    && request.resource.data.initiatorId == request.auth.uid
+                    && request.resource.data.receiverId is string;
+      allow update, delete: if signedIn()
+                    && (resource.data.receiverId == request.auth.uid
+                       || resource.data.initiatorId == request.auth.uid);
     }
     match /callAnswers/{callId} {
       allow read, create, update, delete: if signedIn();
+    }
+    match /callEnds/{callId} {
+      allow read, create: if signedIn();
+      allow update, delete: if false;
     }
     match /callICE/{callId}/candidates/{candidateId} {
       allow read, create, update, delete: if signedIn();
@@ -70,6 +82,10 @@ service cloud.firestore {
       allow read: if signedIn();
       allow create, update: if signedIn() && request.auth.uid == uid;
       allow delete: if false;
+    }
+    // Written only by the trusted notify backend (Admin SDK bypasses rules).
+    match /pushLogs/{messageId} {
+      allow read, write: if false;
     }
   }
 }

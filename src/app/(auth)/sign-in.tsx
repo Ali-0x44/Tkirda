@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 
 import {
   Alert,
@@ -36,6 +36,7 @@ export default function SignInScreen() {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [busy, setBusy] = useState(false);
+  const busyRef = useRef(false);
 
   const submitForm = () => {
     if (email.length === 0 || password.length === 0) {
@@ -57,12 +58,16 @@ export default function SignInScreen() {
   };
 
   const signInUser = async () => {
+    if (busyRef.current) return;
+    busyRef.current = true;
+    setBusy(true);
     try {
-      setBusy(true);
       await signIn(email, password);
     } catch (error) {
+      console.error('Sign in failed:', error);
       Alert.alert('Error', authErrorMessage(error));
     } finally {
+      busyRef.current = false;
       setBusy(false);
     }
   };
@@ -107,6 +112,7 @@ export default function SignInScreen() {
                   back={b.green}
                   color={s.white}
                   onClick={submitForm}
+                  isDisabled={busy}
                 />
 
                 <View style={[FLEX.row, styles.footer]}>
